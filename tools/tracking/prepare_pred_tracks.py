@@ -185,7 +185,7 @@ def generate_results(ids_info,vectors_seq,scores_seq,meta_list,scene_name):
         output_dict['meta'] = meta_list[f_idx]
         for label in cat2id.values():
             for local_idx, global_label_idx in ids_info[f_idx][label].items():
-                overall_count_idx = label*100 + global_label_idx
+                overall_count_idx = (label, global_label_idx)
                 if overall_count_idx not in global_gt_idx.keys():
                     overall_global_idx = instance_count
                     global_gt_idx[overall_count_idx] = overall_global_idx

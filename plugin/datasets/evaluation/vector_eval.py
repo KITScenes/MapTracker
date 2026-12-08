@@ -15,10 +15,19 @@ from mmcv import Config
 from copy import deepcopy
 import os
 
+from .. import kitscenes_benchmark as ksb
+
 INTERP_NUM = 200 # number of points to interpolate during evaluation
 THRESHOLDS = [0.5, 1.0, 1.5] # AP thresholds
 N_WORKERS = 16 # num workers to parallel
 SAMPLE_DIST = 0.15
+
+def _single_thread_worker():
+    """Pool initializer: the forked workers inherit the parent's OpenMP state; when the parent has run torch ops on
+    several threads (inference, training), torch.cdist of the Chamfer distance deadlocks in the workers unless they
+    stay single-threaded."""
+    import torch
+    torch.set_num_threads(1)
 
 
 class VectorEvaluate(object):
@@ -34,6 +43,12 @@ class VectorEvaluate(object):
         self.cat2id = self.dataset.cat2id
         self.id2cat = {v: k for k, v in self.cat2id.items()}
         self.n_workers = n_workers
+        # KITScenes (KITScenesDataset.is_kitscenes): GT of the scored frames (eval_tokens) keyed on the infos'
+        # labels_id / frames_id, predictions paired by token
+        self.kitscenes = getattr(self.dataset, 'is_kitscenes', False)
+        if self.kitscenes and not self.dataset.has_labels:
+            raise ValueError(f'{self.dataset.ann_file}: infos without labels (has_labels=False, test split): nothing '
+                             'to evaluate; write the submission with tools/test.py --format-only')
         self.new_split = 'newsplit' in self.dataset.ann_file
         self.roi_size = self.dataset.roi_size
         if self.roi_size == (60, 30):
@@ -44,6 +59,16 @@ class VectorEvaluate(object):
     @cached_property
     def gts(self) -> Dict[str, Dict[int, List[NDArray]]]:
         roi_size = self.dataset.roi_size
+        if self.kitscenes:
+            # the dataset's gt_cache_file (default None: no cache), valid only for the labels_key it was written for
+            tmp_file = self.dataset.gt_cache_file
+            gts = ksb.load_gt_cache(tmp_file, self.dataset.labels_key)
+            if gts is None:
+                scored = ksb.scored_tokens(self.dataset)  # the scored frames (metadata.eval_tokens) only
+                gts = self._collect_gts()
+                gts = {t: gts[t] for t in scored}
+                ksb.save_gt_cache(tmp_file, self.dataset.labels_key, gts)
+            return gts
         if 'av2' in self.dataset.ann_file:
             dataset = 'av2'
         else:
@@ -57,6 +82,13 @@ class VectorEvaluate(object):
             gts = mmcv.load(tmp_file)
             return gts
         
+        gts = self._collect_gts()
+        if not os.path.exists(tmp_file):
+            print(f"saving gt to {tmp_file}")
+            mmcv.dump(gts, tmp_file)
+        return gts
+
+    def _collect_gts(self):
         print('collecting gts...')
         gts = {}
         self.dataloader = build_dataloader(
@@ -68,10 +100,6 @@ class VectorEvaluate(object):
             gts[token] = gt
             pbar.update()
             del data # avoid dataloader memory crash
-        
-        if not os.path.exists(tmp_file):
-            print(f"saving gt to {tmp_file}")
-            mmcv.dump(gts, tmp_file)
         return gts
     
     def interp_fixed_num(self, 
@@ -182,8 +210,12 @@ class VectorEvaluate(object):
             new_result_dict (Dict): evaluation results. AP by categories.
         '''
         
-        results = mmcv.load(result_path)
-        results = results['results']
+        submission = mmcv.load(result_path)
+        results = submission['results']
+        if self.kitscenes:
+            # every scored frame has a prediction (others are ignored), made on infos of the same frames / labels
+            ksb.check_tokens(self.gts.keys(), results.keys(), result_path)
+            ksb.check_submission(submission.get('meta'), self.dataset, result_path)
         
         # re-group samples and gt by label
         samples_by_cls = {label: [] for label in self.id2cat.keys()}
@@ -221,7 +253,7 @@ class VectorEvaluate(object):
         print(f'\nevaluating {len(self.id2cat)} categories...')
         start = time()
         if self.n_workers > 0:
-            pool = Pool(self.n_workers)
+            pool = Pool(self.n_workers, initializer=_single_thread_worker)
         
         sum_mAP = 0
         pbar = mmcv.ProgressBar(len(self.id2cat))

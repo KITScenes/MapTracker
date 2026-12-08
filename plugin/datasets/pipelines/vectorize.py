@@ -20,6 +20,8 @@ class VectorizeMap(object):
         sample_dist (float): interpolate distance. Set to -1 to ignore.
     """
 
+    supports_deferred_images = True  # touches no image
+
     def __init__(self, 
                  roi_size: Union[Tuple, List], 
                  normalize: bool,

@@ -1,0 +1,11 @@
+# build context of docker/kitscenes/Dockerfile (the repository root): code only; data, info files, checkpoints and
+# work dirs are mounted at run time
+.git
+**/__pycache__
+**/*.pyc
+work_dirs/
+datasets/kitscenes*/
+data/
+ckpts/
+*.pth
+*.log

@@ -4,6 +4,11 @@ import mmcv
 from mmdet.datasets.builder import PIPELINES
 from numpy import random
 
+# img_decoder 'dali'/'gpu' (KITScenes): the images are DeferredJpegs; each transform records its step on them, the
+# model replays the steps after decoding on its device (plugin/datasets/kitscenes_loading.py)
+from ..kitscenes_loading import (DeferredJpeg, draw_photometric, record_normalize, record_pad, record_photometric,
+                                 record_resize)
+
 @PIPELINES.register_module(force=True)
 class Normalize3D(object):
     """Normalize the image.
@@ -14,6 +19,8 @@ class Normalize3D(object):
         to_rgb (bool): Whether to convert the image from BGR to RGB,
             default is true.
     """
+
+    supports_deferred_images = True
 
     def __init__(self, mean, std, to_rgb=True):
         self.mean = np.array(mean, dtype=np.float32)
@@ -29,6 +36,10 @@ class Normalize3D(object):
                 result dict.
         """
         for key in results.get('img_fields', ['img']):
+            if isinstance(results[key][0], DeferredJpeg):
+                for img in results[key]:
+                    record_normalize(img, self.mean, self.std, self.to_rgb)
+                continue
             results[key] = [mmcv.imnormalize(
                 img, self.mean, self.std, self.to_rgb) for img in results[key]]
         results['img_norm_cfg'] = dict(
@@ -56,6 +67,8 @@ class PadMultiViewImages(object):
         change_intrinsics (bool): whether to update intrinsics.
     """
 
+    supports_deferred_images = True
+
     def __init__(self, size=None, size_divisor=None, pad_val=0, change_intrinsics=False):
         self.size = size
         self.size_divisor = size_divisor
@@ -71,7 +84,10 @@ class PadMultiViewImages(object):
         original_shape = [img.shape for img in results['img']]
 
         for key in results.get('img_fields', ['img']):
-            if self.size is not None:
+            if isinstance(results[key][0], DeferredJpeg):
+                # recorded in place (bottom/right, as mmcv.impad); the shapes before are kept above
+                padded_img = [record_pad(img, self.size, self.size_divisor, self.pad_val) for img in results[key]]
+            elif self.size is not None:
                 padded_img = [mmcv.impad(
                     img, shape=self.size, pad_val=self.pad_val) for img in results[key]]
             elif self.size_divisor is not None:
@@ -135,6 +151,8 @@ class ResizeMultiViewImages(object):
         size (tuple, optional): resize target size, (h, w).
         change_intrinsics (bool): whether to update intrinsics.
     """
+    supports_deferred_images = True
+
     def __init__(self, size=None, scale=None, change_intrinsics=True):
         self.size = size
         self.scale = scale
@@ -155,10 +173,16 @@ class ResizeMultiViewImages(object):
                 target_h = self.size[0]
                 target_w = self.size[1]
             
-            tmp, scaleW, scaleH = mmcv.imresize(img,
-                                                # NOTE: mmcv.imresize expect (w, h) shape
-                                                (target_w, target_h),
-                                                return_scale=True)
+            if isinstance(img, DeferredJpeg):
+                # the output size and scales of mmcv.imresize below; the resize is replayed on the model's device
+                h, w = img.shape[:2]
+                scaleW, scaleH = target_w / w, target_h / h
+                tmp = record_resize(img, target_h, target_w)
+            else:
+                tmp, scaleW, scaleH = mmcv.imresize(img,
+                                                    # NOTE: mmcv.imresize expect (w, h) shape
+                                                    (target_w, target_h),
+                                                    return_scale=True)
             new_imgs.append(tmp)
 
             rot_resize_matrix = np.array([
@@ -209,6 +233,8 @@ class PhotoMetricDistortionMultiViewImage:
         hue_delta (int): delta of hue.
     """
 
+    supports_deferred_images = True
+
     def __init__(self,
                  brightness_delta=32,
                  contrast_range=(0.5, 1.5),
@@ -227,6 +253,14 @@ class PhotoMetricDistortionMultiViewImage:
             dict: Result dict with images distorted.
         """
         imgs = results['img']
+        if isinstance(imgs[0], DeferredJpeg):
+            # the draws of the CPU branch below, from the same numpy random stream in the same order; swap=False:
+            # the channel swap below is commented out, coin flip included, so nothing is drawn for it
+            for img in imgs:
+                record_photometric(img, draw_photometric(
+                    self.brightness_delta, (self.contrast_lower, self.contrast_upper),
+                    (self.saturation_lower, self.saturation_upper), self.hue_delta, rng=random, swap=False))
+            return results
         new_imgs = []
         for img in imgs:
             assert img.dtype == np.float32, \

@@ -322,14 +322,35 @@ def main():
         scene_name2token[scene].append(token)
     all_scene_names = sorted(list(scene_name2idx.keys()))
 
-    gt_matching_path = cfg.eval_config.ann_file.replace('.pkl','_gt_tracks.pkl',)
-    with open(gt_matching_path,'rb') as pf:
-        gt_matching = pickle.load(pf)
+    if hasattr(dataset, 'load_gt_tracks'):
+        # KITScenesDataset: the converter's ID-based tracks, checked against the samples of the eval dataset (the
+        # frame index below is the position in the dataset's scene)
+        gt_matching = dataset.load_gt_tracks()
+    else:
+        gt_matching_path = cfg.eval_config.ann_file.replace('.pkl','_gt_tracks.pkl',)
+        with open(gt_matching_path,'rb') as pf:
+            gt_matching = pickle.load(pf)
     
 
     pred_matching_path = args.result_path
     with open(pred_matching_path,'rb') as ppf:
         pred_matching_result_raw = pickle.load(ppf)
+    if getattr(dataset, 'is_kitscenes', False):
+        # predictions paired with the GT by token: exactly one per GT sample
+        from plugin.datasets import kitscenes_benchmark as ksb
+        pred_tokens = [r['meta']['token'] for r in pred_matching_result_raw]
+        if len(set(pred_tokens)) != len(pred_tokens):
+            raise ValueError(f'{pred_matching_path}: {len(pred_tokens) - len(set(pred_tokens))} duplicate tokens')
+        # C-mAP walks the frames of each scene in order: the scored frames must be the infos' frames (the default
+        # recipe: per scene every 4th frame index, the stream infos' frames)
+        scored = ksb.scored_tokens(dataset)
+        if scored != [s['token'] for s in dataset.samples]:
+            raise ValueError(f'{dataset.ann_file}: the scored frames (metadata.eval_tokens, '
+                             f'{dataset.metadata.get("eval_frames")}) are not the infos\' frames; C-mAP needs '
+                             'them to be (the default label recipe)')
+        ksb.check_tokens(scored, pred_tokens, pred_matching_path)
+        scored = set(scored)
+        pred_matching_result_raw = [r for r in pred_matching_result_raw if r['meta']['token'] in scored]
 
     roi_size = torch.tensor(cfg.roi_size).numpy()
     origin = torch.tensor(cfg.pc_range[:2]).numpy()

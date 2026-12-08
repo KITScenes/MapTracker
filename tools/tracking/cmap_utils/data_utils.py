@@ -9,40 +9,56 @@ from multiprocessing import Pool
 from .utils import *
 from .match_utils import *
 
+
+def _single_thread_worker():
+    """Pool initializer: single-threaded torch in the forked workers (see plugin/datasets/evaluation/vector_eval.py)."""
+    import torch
+    torch.set_num_threads(1)
+
 cat2id = {
     'ped_crossing': 0,
     'divider': 1,
     'boundary': 2,
 }
 
+def _collect_gts(dataset, N_WORKERS):
+    print('collecting gts...')
+    gts = {}
+    dataloader = build_dataloader(
+        dataset, samples_per_gpu=1, workers_per_gpu=N_WORKERS, shuffle=False, dist=False)
+    pbar = mmcv.ProgressBar(len(dataloader))
+    for data in dataloader:
+        token = deepcopy(data['img_metas'].data[0][0]['token'])
+        gt = deepcopy(data['vectors'].data[0][0])
+        gts[token] = gt
+        pbar.update()
+        del data # avoid dataloader memory crash
+    return gts
+
 def get_gts(dataset,new_split=False,N_WORKERS=16):
     roi_size = dataset.roi_size
-    if 'av2' in dataset.ann_file:
-        dataset_name = 'av2'
+    if getattr(dataset, 'is_kitscenes', False):
+        # KITScenesDataset: its gt_cache_file (default None: no cache), valid only for the labels_key of its infos
+        from plugin.datasets import kitscenes_benchmark as ksb
+        gts = ksb.load_gt_cache(dataset.gt_cache_file, dataset.labels_key)
+        if gts is None:
+            scored = ksb.scored_tokens(dataset)  # the scored frames (metadata.eval_tokens) only
+            gts = _collect_gts(dataset, N_WORKERS)
+            gts = {t: gts[t] for t in scored}
+            ksb.save_gt_cache(dataset.gt_cache_file, dataset.labels_key, gts)
     else:
-        dataset_name = 'nusc'
-    if new_split:
-        tmp_file = f'./tmp_gts_{dataset_name}_{roi_size[0]}x{roi_size[1]}_newsplit.pkl'
-    else:
-        tmp_file = f'./tmp_gts_{dataset_name}_{roi_size[0]}x{roi_size[1]}.pkl'
-    if os.path.exists(tmp_file):
-        print(f'loading cached gts from {tmp_file}')
-        gts = mmcv.load(tmp_file)
-    else:
-        print('collecting gts...')
-        gts = {}
-        # pdb.set_trace()
-        dataloader = build_dataloader(
-            dataset, samples_per_gpu=1, workers_per_gpu=N_WORKERS, shuffle=False, dist=False)
-        pbar = mmcv.ProgressBar(len(dataloader))
-        for data in dataloader:
-            token = deepcopy(data['img_metas'].data[0][0]['token'])
-            gt = deepcopy(data['vectors'].data[0][0])
-            # pdb.set_trace()
-            gts[token] = gt
-            pbar.update()
-            del data # avoid dataloader memory crash
-    
+        dataset_name = 'av2' if 'av2' in dataset.ann_file else 'nusc'
+        if new_split:
+            tmp_file = f'./tmp_gts_{dataset_name}_{roi_size[0]}x{roi_size[1]}_newsplit.pkl'
+        else:
+            tmp_file = f'./tmp_gts_{dataset_name}_{roi_size[0]}x{roi_size[1]}.pkl'
+        if os.path.exists(tmp_file):
+            print(f'loading cached gts from {tmp_file}')
+            gts = mmcv.load(tmp_file)
+        else:
+            gts = _collect_gts(dataset, N_WORKERS)
+
+    gts = deepcopy(gts)  # interpolated below; a cached copy stays as collected
     for token, gt in gts.items():
         for label, vectors in gt.items():
             label_vecs = []
@@ -94,7 +110,7 @@ def get_data(pred_matching_result_raw,gts,origin,roi_size,num_interp,result_path
     pred_matching_result = {}
     num_gts = np.zeros(3)
     num_preds = np.zeros(3)
-    with Pool(processes=16) as pool:
+    with Pool(processes=16, initializer=_single_thread_worker) as pool:
         data_infos = pool.starmap(fn,token_list)
     for data_info in data_infos:
         token,idx, denorm_gt,pred_vector, num_gts_single,num_preds_single = data_info

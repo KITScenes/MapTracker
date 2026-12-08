@@ -22,6 +22,8 @@ class RasterizeMap(object):
         coords_dim (int): dimension of point coordinates
     """
 
+    supports_deferred_images = True  # touches no image
+
     def __init__(self, 
                  roi_size: Union[Tuple, List], 
                  canvas_size: Union[Tuple, List], 
@@ -178,6 +180,8 @@ class PV_Map(object):
         coords_dim (int): dimension of point coordinates
     """
 
+    supports_deferred_images = True  # touches no image (projects the GT with ego2img)
+
     def __init__(self,
                  img_shape: Union[Tuple, List], 
                  feat_down_sample: int,
@@ -316,7 +320,7 @@ class PV_Map(object):
 
     def __call__(self, input_dict: Dict) -> Dict:
         map_geoms = input_dict['map_geoms'] # {0: List[ped_crossing: LineString], 1: ...}
-        pv_mask = self.get_pvmask(map_geoms, input_dict['ego2img'], input_dict['img_filenames'])
+        pv_mask = self.get_pvmask(map_geoms, input_dict['ego2img'], input_dict.get('img_filenames'))
         input_dict['pv_mask'] =  pv_mask # (num_class, canvas_size[1], canvas_size[0])
         return input_dict
     

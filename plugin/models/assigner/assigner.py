@@ -94,6 +94,8 @@ class HungarianLinesAssigner(BaseAssigner):
 
         # 2. compute the weighted costs
         gt_permute_idx = None # (num_preds, num_gts)
+        # A finite cost instead of np.inf: linear_sum_assignment fails on rows or columns that are all inf (HRDX)
+        LARGE_COST = 1e9
         if self.cost.reg_cost.permute:
             cost, gt_permute_idx, reg_cost = self.cost(preds, gts)
         else:
@@ -107,22 +109,26 @@ class HungarianLinesAssigner(BaseAssigner):
             for j in range(cost.shape[0]):
                 if j >= len(track_info['track_queries_fal_pos_mask']):
                     # padding queries, loss will be filtered later
-                    cost[j] = np.inf
+                    cost[j] = LARGE_COST
                     continue
                     
                 if track_info['track_queries_fal_pos_mask'][j]:
                     # false positive and palceholder track queries should not
                     # be matched to any target
-                    cost[j] = np.inf
+                    cost[j] = LARGE_COST
                 
                 # Tweak the cost matrix here to force the G.T. assignment of the track queries
                 elif track_info['track_queries_mask'][j]:
                     track_query_id = track_info['track_query_match_ids'][prop_i].long().item()
                     prop_i += 1
 
-                    cost[j] = np.inf
-                    cost[:, track_query_id] = np.inf
-                    cost[j, track_query_id] = -1
+                    if track_query_id < 0 or track_query_id >= cost.shape[1]:
+                        # no valid target to force (an id of -1 would index the last G.T.): keep the row out (HRDX)
+                        cost[j] = LARGE_COST
+                    else:
+                        cost[j] = LARGE_COST
+                        cost[:, track_query_id] = LARGE_COST
+                        cost[j, track_query_id] = -1
 
         # 3. do Hungarian matching on CPU using linear_sum_assignment
         cost = cost.detach().cpu().numpy()
@@ -131,9 +137,9 @@ class HungarianLinesAssigner(BaseAssigner):
                               'to install scipy first.')
         try:
             matched_row_inds, matched_col_inds = linear_sum_assignment(cost)
-        except:
-            print('cost max{}, min{}'.format(cost.max(), cost.min()))
-            import pdb; pdb.set_trace()
+        except Exception as e:  # raise instead of pdb, which hangs distributed training (HRDX)
+            raise RuntimeError(
+                f'linear_sum_assignment failed (cost max={cost.max()}, min={cost.min()}): {e}') from e
 
         matched_row_inds = torch.from_numpy(matched_row_inds).to(
             preds['lines'].device)

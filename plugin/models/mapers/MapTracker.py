@@ -395,7 +395,7 @@ class MapTracker(BaseMapper):
 
         if _use_memory:
             self.memory_bank.set_bank_size(self.mem_len)
-            self.memory_bank.init_memory(bs=bs)
+            self.memory_bank.init_memory(bs=bs, device=img.device)
 
         # History records for bev features
         history_bev_feats = []
@@ -603,7 +603,7 @@ class MapTracker(BaseMapper):
             if self.use_memory:
                 self.memory_bank.set_bank_size(self.test_time_history_steps)
                 #self.memory_bank.set_bank_size(self.mem_len)
-                self.memory_bank.init_memory(bs=1)
+                self.memory_bank.init_memory(bs=1, device=img.device)
             self.history_bev_feats_all = []
             self.history_img_metas_all = []
         

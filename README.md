@@ -1,3 +1,7 @@
+> **KITScenes port.** This fork of [MapTracker](https://github.com/woodfrog/maptracker) (commit `ee8321f`) trains and evaluates MapTracker on the [KITScenes](https://huggingface.co/datasets/KIT-MRT/KITScenes-Multimodal) dataset v2.0.0. What differs from upstream: [KITScenes at a glance](docs/kitscenes.md#kitscenes-at-a-glance); the runbook: [docs/kitscenes.md](docs/kitscenes.md); [kitscenes-map-perception](https://github.com/KITScenes/kitscenes-map-perception) sets up the environment for it. The changes to the upstream code were made at the Karlsruhe Institute of Technology (KIT) in 2026; the commits on top of upstream contain them. Licence: MapTracker's terms (non-commercial, GPL-3.0 for research), [LICENSE](LICENSE) and [LICENSE_GPL](LICENSE_GPL).
+>
+> **KITScenes:** [kitscenes.com](https://kitscenes.com/) · [dataset on Hugging Face](https://huggingface.co/datasets/KIT-MRT/KITScenes-Multimodal) · [paper](https://arxiv.org/abs/2606.02956) · [kitscenes API](https://github.com/KIT-MRT/kitscenes) · [kitscenes-map-perception](https://github.com/KITScenes/kitscenes-map-perception) (every map-perception project, one setup) · [all KITScenes repositories](https://github.com/KITScenes)
+
 <div align="center">
 <h2 align="center"> MapTracker: Tracking with Strided Memory Fusion for <br/> Consistent Vector HD Mapping </h1>
 

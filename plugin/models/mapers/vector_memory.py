@@ -73,16 +73,20 @@ class VectorInstanceMemory(nn.Module):
     def set_bank_size(self, bank_size):
         self.bank_size = bank_size
 
-    def init_memory(self, bs):
-        self.mem_bank = torch.zeros((self.bank_size, bs, self.max_number_ins, self.dim_in), dtype=torch.float32).cuda()
-        self.mem_bank_seq_id = torch.zeros((self.bank_size, bs, self.max_number_ins), dtype=torch.long).cuda()
-        self.mem_bank_trans = torch.zeros((self.bank_size, bs,  3),dtype=torch.float32).cuda()
-        self.mem_bank_rot = torch.zeros((self.bank_size, bs, 3, 3),dtype=torch.float32).cuda()
+    def init_memory(self, bs, device=None):
+        # the device of the model's inputs instead of .cuda(), so the model also runs on the CPU (HRDX)
+        if device is None:
+            device = torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu')
+        self.batch_size = bs
+        self.mem_bank = torch.zeros((self.bank_size, bs, self.max_number_ins, self.dim_in), dtype=torch.float32, device=device)
+        self.mem_bank_seq_id = torch.zeros((self.bank_size, bs, self.max_number_ins), dtype=torch.long, device=device)
+        self.mem_bank_trans = torch.zeros((self.bank_size, bs,  3),dtype=torch.float32, device=device)
+        self.mem_bank_rot = torch.zeros((self.bank_size, bs, 3, 3),dtype=torch.float32, device=device)
         self.batch_mem_embeds_dict = {}
         self.batch_mem_relative_pe_dict = {}
         self.batch_key_padding_dict = {}
-        self.curr_rot = torch.zeros((bs,3,3),dtype=torch.float32).cuda()
-        self.curr_trans = torch.zeros((bs,3),dtype=torch.float32).cuda()
+        self.curr_rot = torch.zeros((bs,3,3),dtype=torch.float32, device=device)
+        self.curr_trans = torch.zeros((bs,3),dtype=torch.float32, device=device)
         self.gt_lines_info = {}
 
         # memory recording information
@@ -93,6 +97,25 @@ class VectorInstanceMemory(nn.Module):
         self.random_bev_masks = [None for _ in range(bs)]
         init_entry_length = torch.tensor([0]*self.max_number_ins).long()
         self.mem_entry_lengths = [init_entry_length.clone() for _ in range(bs)]
+
+    def _ensure_capacity(self, required_ins):
+        """Grow the bank when a scene has more instances than it holds (HRDX); the initial 3 x number_ins is not
+        always enough for long scenes with many map elements."""
+        if required_ins < self.max_number_ins:
+            return
+        new_capacity = max(required_ins + 8, int(self.max_number_ins * 1.5))
+        old_capacity = self.max_number_ins
+        mem_bank = self.mem_bank.new_zeros((self.bank_size, self.batch_size, new_capacity, self.dim_in))
+        mem_bank[:, :, :old_capacity] = self.mem_bank
+        self.mem_bank = mem_bank
+        seq_id = self.mem_bank_seq_id.new_zeros((self.bank_size, self.batch_size, new_capacity))
+        seq_id[:, :, :old_capacity] = self.mem_bank_seq_id
+        self.mem_bank_seq_id = seq_id
+        for i in range(self.batch_size):
+            lengths = self.mem_entry_lengths[i].new_zeros(new_capacity)
+            lengths[:old_capacity] = self.mem_entry_lengths[i]
+            self.mem_entry_lengths[i] = lengths
+        self.max_number_ins = new_capacity
 
     def update_memory(self, batch_i, is_first_frame, propagated_ids, prev_out, num_tracks, 
                       seq_idx, timestep):
@@ -112,6 +135,7 @@ class VectorInstanceMemory(nn.Module):
                     num_instances += 1
             mem_instance_ids = torch.tensor([track2mem_info[item] for item in range(len(propagated_ids))]).long()
         
+        self._ensure_capacity(num_instances)
         assert num_instances < self.max_number_ins, 'Number of instances larger than mem size!'
 
         #NOTE: put information into the memory, need to detach the scores to block gradient backprop 
@@ -224,7 +248,7 @@ class VectorInstanceMemory(nn.Module):
             all_select_indices.append(select_indices)
         
         # prepare mem padding mask
-        key_padding_mask = torch.ones((self.mem_len, num_track_ins)).bool().cuda()
+        key_padding_mask = torch.ones((self.mem_len, num_track_ins), dtype=torch.bool, device=self.mem_bank.device)
         padding_trunc_loc = torch.clip(mem_entry_lens, max=self.mem_len)
         for ins_i in range(num_track_ins):
             key_padding_mask[:padding_trunc_loc[ins_i], ins_i] = False

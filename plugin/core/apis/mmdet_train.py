@@ -26,6 +26,7 @@ from mmdet.utils import get_root_logger
 import time
 import os.path as osp
 from ...datasets.builder import build_dataloader
+from ...datasets import kitscenes_benchmark
 from ..evaluation.eval_hooks import CustomDistEvalHook
 
 
@@ -60,6 +61,8 @@ def custom_train_detector(model,
                    eval_model=None,
                    meta=None):
     logger = get_root_logger(cfg.log_level)
+    # KITScenes configs size the schedule from their train infos: refuse another training file, report the epochs
+    kitscenes_benchmark.check_schedule(cfg, dataset, get_dist_info()[1], log=logger.info)
 
     # prepare data loaders
    

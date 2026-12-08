@@ -7,6 +7,8 @@ from mmcv.utils import print_log
 from mmdet.utils import get_root_logger
 from mmdet3d.models.builder import DETECTORS
 
+from ...datasets.kitscenes_loading import decode_deferred_inputs, has_deferred_inputs
+
 MAPPERS = DETECTORS
 
 class BaseMapper(nn.Module, metaclass=ABCMeta):
@@ -88,6 +90,10 @@ class BaseMapper(nn.Module, metaclass=ABCMeta):
         should be double nested (i.e.  List[Tensor], List[List[dict]]), with
         the outer list indicating test time augmentations.
         """
+        if has_deferred_inputs(kwargs):
+            # img_decoder 'dali'/'gpu' (KITScenes): decode the JPEGs of the current frame and of the history frames
+            # (all_prev_data) on this device and replay the recorded image transforms, in training and testing
+            kwargs = decode_deferred_inputs(kwargs, next(self.parameters()).device)
         if return_loss:
             return self.forward_train(*args, **kwargs)
         else:
